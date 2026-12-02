@@ -90,6 +90,92 @@ uname -s
 
 Never invoke or probe `clang-format` directly. The repository wrapper is the only sanctioned entry point.
 
+### Local macOS build and simulator workflow
+
+Use the commands below from the standalone CrossPlay checkout. Replace
+`/path/to/crossplay` with the checkout's absolute path. Activate its virtual
+environment in each new shell before running Python or PlatformIO.
+
+```bash
+cd /path/to/crossplay && source .venv/bin/activate
+python --version
+pio --version
+uv --version
+python -c 'from PIL import Image; print(Image.__version__)'
+```
+
+Build the native simulator with `pio run -e simulator_x4_pro`. It produces
+`.pio/build/simulator_x4_pro/program`. A compile-only X4 Pro build uses
+`pio run -e x4pro` and produces `.pio/build/x4pro/firmware.bin`. To build both
+from a fresh standalone checkout, use one invocation so PlatformIO checks the
+build directory once.
+
+```bash
+cd /path/to/crossplay && source .venv/bin/activate && pio run -e simulator_x4_pro
+cd /path/to/crossplay && source .venv/bin/activate && pio run -e x4pro -e simulator_x4_pro
+```
+
+In the shared worktree workspace, run `./scripts_local/check.sh` from the
+feature worktree for firmware verification under the workspace build lock.
+**Flash physical hardware only with the user's explicit approval.** This
+applies to USB uploads and Wi-Fi flashing.
+
+Launch the existing simulator headlessly and exit after 2.5 seconds.
+
+```bash
+cd /path/to/crossplay && source .venv/bin/activate && \
+  SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
+  CROSSPOINT_SIM_HIDDEN=1 SDL_MAC_BACKGROUND_APP=1 \
+  CROSSPOINT_SIM_INPUT_SCRIPT='2500:QUIT' \
+  ./.pio/build/simulator_x4_pro/program
+```
+
+The screenshot script uses `uv run --with pillow` for conversion and header
+validation. The example uses a writable checkout-local cache for approved
+packages. If it is empty, get approval before warming it.
+
+```bash
+cd /path/to/crossplay && source .venv/bin/activate && \
+  UV_CACHE_DIR="$PWD/.cache/uv" UV_PYTHON="$VIRTUAL_ENV/bin/python" \
+  uv run --with pillow python -c 'from PIL import Image'
+```
+
+For a standalone checkout, the scoped `pio` function below keeps the cache
+configured in `platformio.ini` for the script's build. Changing the PlatformIO
+build cache changes its project checksum and can clear `.pio/build`, including
+an existing firmware image. Keep the script's shared cache in a multi-worktree
+workspace.
+
+```bash
+cd /path/to/crossplay && source .venv/bin/activate && bash <<'BASH'
+set -e
+export UV_CACHE_DIR="$PWD/.cache/uv"
+export UV_PYTHON="$VIRTUAL_ENV/bin/python" UV_OFFLINE=1
+export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+pio() { env -u PLATFORMIO_BUILD_CACHE_DIR "$VIRTUAL_ENV/bin/pio" "$@"; }
+export -f pio
+mkdir -p qa-artifacts
+out=$(mktemp -d "$PWD/qa-artifacts/kdbells-env-XXXXXX")
+./scripts_local/sim-shot.sh '3800:TAP:115,579;6600:QUIT' \
+  "2500:$out/home.bmp;5300:$out/settings.bmp" "$out"
+test -s "$out/home.png"
+test -s "$out/settings.png"
+python tools_local/header_row_check.py "$out/home.png" "$out/settings.png"
+./host-tests/headerrow/run.sh
+BASH
+```
+
+These tap coordinates assume the empty-library Home layout on `fs_agent/`.
+The Home capture has no back control. The Settings capture exercises the
+header check, so expect one of the two images to be measured and zero failures.
+The screenshot directory contains both BMPs, converted PNGs, and `sim.log`.
+
+Preserve compatibility with upstream CrossPlay. Keep KD Bells app code under
+`src/apps_local/`, use the existing shelf registration and UI conventions, and
+minimize edits to shared or upstream-owned code. Keep unrelated changes out of
+the app diff. See [LOCAL_SCOPE.md](LOCAL_SCOPE.md), [the app development
+guide](docs/building-apps.md), and [the shelf registration guide](docs/shelf.md#adding-a-game-or-an-app).
+
 ---
 
 ## Platform and Hardware Constraints
